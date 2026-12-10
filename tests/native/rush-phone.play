@@ -1,0 +1,28 @@
+# viewport 390x844@3
+until 600 Daily Challenge
+frames 10
+touch =Challenges
+until 90 =90-Second Rush
+frames 10
+touch =90-Second Rush
+until 90 Start
+expect Lead at the horn
+expect 90 s max
+save rush-setup
+frames 10
+touch =Start
+until 220 =GO
+expect Pace 100%
+swipe 51% 74% 72% 65% 20
+swipe 72% 65% 45% 61% 22
+frames 300
+touch =Pause game
+until 75 =Paused
+frames 10
+touch =Resume
+until 100 =Pause game
+until 4300 Pace 150%
+save rush-second-half
+until 5500 Rail bounces
+expect Time limit
+save rush-final-horn

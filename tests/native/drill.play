@@ -1,0 +1,10 @@
+# The Practice setup offers shot drills and the puck-pace choice alongside Arcade strikes.
+until 300 Daily Challenge
+frames 10
+click =Practice
+until 60 Shot drill
+expect Arcade strikes
+expect Difficulty
+save drill-setup
+click =Back
+until 60 Daily Challenge

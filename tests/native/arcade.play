@@ -1,0 +1,47 @@
+# Arcade strikes from Practice: the setup choice, the HUD's Charge / Parry /
+# power buttons, the Space hold and F parry keys, then a Boss Cup match.
+until 300 Daily Challenge
+frames 10
+click =Practice
+until 60 Arcade strikes
+frames 10
+click =Arcade strikes
+frames 5
+click Start
+until 300 =GO
+expect Overdrive
+expect Charge
+expect Parry
+expect No power-up
+click =Charge
+frames 30
+click =Charge
+hold Space
+frames 40
+release Space
+key KeyF 2
+frames 30
+click =Parry
+frames 200
+save arcade-hud
+key Escape 2
+until 60 =Paused
+frames 10
+click Leave Match
+until 100 Daily Challenge
+frames 10
+click =Challenges
+until 60 Boss: The Sweeper
+frames 10
+click Boss: The Sweeper
+until 60 Arcade strikes on
+frames 10
+click Start
+until 300 =GO
+frames 400
+expect Overdrive
+save boss-sweeper
+key Escape 2
+until 60 =Paused
+frames 10
+click Leave Match

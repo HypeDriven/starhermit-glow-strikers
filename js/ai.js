@@ -1,7 +1,7 @@
 // Deterministic AI controller. Consumes the same legal-action/command API as
 // human input; skill tunes reaction cadence, aim error and prediction depth.
 
-import { TABLE_W, TABLE_H, MALLET_R, PUCK_R, GOAL_W, legalActions, malletBounds } from './rules.js';
+import { TABLE_W, TABLE_H, MALLET_R, PUCK_R, GOAL_W, PARRY_MIN_SPEED, CHARGE_MAX, legalActions, malletBounds } from './rules.js';
 import { RngStream } from './rng.js';
 
 export function createAI({ skill = 0.5, player = 1, seed = 1, saved = null }) {
@@ -25,15 +25,38 @@ export function createAI({ skill = 0.5, player = 1, seed = 1, saved = null }) {
   const errorScale = (1 - skill) * 14;
   const prediction = 0.2 + skill * 0.6; // seconds of puck lead
 
+  // Arcade extras: a timed parry on a fast incoming puck, held power-ups, and a
+  // wind-up when the puck is close and drifting. Skill gates how often each fires.
+  function arcadeExtras(state, legal) {
+    const out = {};
+    const m = state.mallets[player], puck = state.puck;
+    const can = (type) => legal.actions.some(a => a.type === type);
+    const coming = player === 1 ? puck.vy > 10 : puck.vy < -10;
+    const near = Math.hypot(puck.x - m.x, puck.y - m.y);
+    if (can('parry') && coming && Math.hypot(puck.vx, puck.vy) >= PARRY_MIN_SPEED && near < 26 && near > 14 && rng.float() < 0.25 + skill * 0.6) out.parry = true;
+    if (can('power') && state.tick % 40 === 0 && rng.float() < 0.3 + skill * 0.4) out.power = true;
+    const winding = state.mallets[player].charging;
+    const want = skill > 0.55 && near < 40 && Math.hypot(puck.vx, puck.vy) < 60 && (player === 1 ? puck.y > TABLE_H / 2 : puck.y < TABLE_H / 2);
+    if (want !== winding) out.charge = want;
+    else if (winding && m.charge >= CHARGE_MAX * 0.7) out.charge = false;
+    return Object.keys(out).length ? out : null;
+  }
+
   return {
     player,
     /** A plain snapshot of the controller's memory (see `saved`). */
     save() { return { draws, aimErrX, aimErrY, lastDecision }; },
-    /** Returns a 'move' command target {x,y} or null if no legal action. */
+    /**
+     * Returns a 'move' target {x,y}, or null when there is nothing to do. In
+     * arcade matches the result may also carry `parry`, `power` and `charge`
+     * (charge: true/false while a wind-up is wanted); a result with no x/y is
+     * an extras-only answer.
+     */
     update(state) {
       const legal = legalActions(state, player);
       if (!legal.actions.length) return null;
-      if (state.tick - lastDecision < decisionInterval) return null;
+      const extras = state.arcade ? arcadeExtras(state, legal) : null;
+      if (state.tick - lastDecision < decisionInterval) return extras;
       lastDecision = state.tick;
 
       // Re-roll aim error occasionally (deterministic stream).
@@ -74,6 +97,7 @@ export function createAI({ skill = 0.5, player = 1, seed = 1, saved = null }) {
       return {
         x: Math.min(b.maxX, Math.max(b.minX, tx)),
         y: Math.min(b.maxY, Math.max(b.minY, ty)),
+        ...(extras || {}),
       };
     },
   };

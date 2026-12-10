@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { JOURNEY, CHALLENGES, LESSONS, ACHIEVEMENTS } from '../js/content.js';
+import { JOURNEY, CHALLENGES, DAILY_TWISTS, LESSONS, ACHIEVEMENTS } from '../js/content.js';
 
 const ROOT = new URL('../', import.meta.url);
 const read = (p) => readFileSync(new URL(p, ROOT), 'utf8');
@@ -38,6 +38,7 @@ function usedKeys() {
   for (const m of net.matchAll(/fallback = "((?:[^"\\]|\\.)*)"|fail\(e, "((?:[^"\\]|\\.)*)"\)/g)) keys.add(m[1] ?? m[2]);
   JOURNEY.forEach((s) => keys.add(s.name));
   CHALLENGES.forEach((c) => { keys.add(c.name); keys.add(c.description); });
+  DAILY_TWISTS.forEach((d) => { keys.add(d.twist); keys.add(d.description); });
   LESSONS.forEach((l) => { keys.add(l.title); keys.add(l.text); });
   ACHIEVEMENTS.forEach((a) => { keys.add(a.name); keys.add(a.description); });
   return [...keys].filter((k) => k && /[A-Za-z]/.test(k) && !k.startsWith('starhermit.')).sort();

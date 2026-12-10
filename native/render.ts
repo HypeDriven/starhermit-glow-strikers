@@ -30,7 +30,7 @@
 //   your own mallet is always the near one.
 import {
   ACESFilmicToneMapping, AdditiveBlending, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color,
-  CylinderGeometry, DataTexture, DirectionalLight, DoubleSide, Fog, Group, HemisphereLight, Line, LineBasicMaterial,
+  CylinderGeometry, DataTexture, OctahedronGeometry, DirectionalLight, DoubleSide, Fog, Group, HemisphereLight, Line, LineBasicMaterial,
   Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PMREMGenerator,
   PerspectiveCamera, Plane, PlaneGeometry, PointLight, Points, PointsMaterial, Quaternion, Raycaster, RepeatWrapping,
   OrthographicCamera, PCFSoftShadowMap, RingGeometry, RoomEnvironment, SRGBColorSpace, TorusGeometry, Vector2, Vector3, pointerToNdc, renderer, scene,
@@ -44,6 +44,21 @@ import { MAX_MOTES, MAX_PARTICLES, particleCap, type Look } from "./quality.ts";
 type Theme = ReturnType<typeof themeById>;
 export interface Pose { puck: { x: number; y: number }; mallets: { x: number; y: number }[] }
 interface Obstacle { x: number; y: number; r: number }
+/** What the rules hold beyond the two pieces (arcade matches): drawn each frame, never mutated here. */
+export interface Extras {
+  hazards?: { x: number; y: number }[];
+  twin?: { x: number; y: number } | null;
+  pickup?: { x: number; y: number; kind: string } | null;
+  grow?: boolean[]; shield?: boolean[]; shrink?: boolean[]; ghost?: boolean[]; frozen?: boolean[];
+  charge?: number[];
+}
+const POWER_COLORS: Record<string, number> = { split: 0xffd24a, grow: 0x5dff9a, shrink: 0xff5d8f, ghost: 0xb48cff, shield: 0x4ac8ff, freeze: 0xa8f0ff, magnet: 0xff9a3c };
+let extras: Extras = {};
+export function setExtras(e: Extras | null): void { extras = e ?? {}; }
+let twinMesh: Mesh | null = null;
+let pickupMesh: Mesh | null = null;
+let shieldBars: Mesh[] = [];
+let obstacleMeshes: Mesh[] = [];
 
 const PI = Math.PI;
 // World mapping: table (x,y) -> world (x - W/2, 0, y - H/2). Player 0 at -z.
@@ -462,6 +477,24 @@ export function buildArena(themeId: string, obstacles: readonly Obstacle[] = [])
   puckRim.position.y = 0.82;
   puckMesh.add(puckRim);
   g.add(puckMesh);
+  twinMesh = new Mesh(geo(new CylinderGeometry(PUCK_R, PUCK_R, 1.6, seg(32))), phys(t.accent, { emissive: t.accent, emissiveIntensity: 0.6, roughness: 0.3 }));
+  twinMesh.position.y = 0.8;
+  twinMesh.visible = false;
+  g.add(twinMesh);
+  pickupMesh = new Mesh(geo(new OctahedronGeometry(4.2)), glow(0xffd24a, 2.4));
+  pickupMesh.position.y = 5;
+  pickupMesh.visible = false;
+  pickupMesh.noAO = true;
+  g.add(pickupMesh);
+  shieldBars = [];
+  for (const sgn of [-1, 1]) {
+    const bar = new Mesh(geo(new BoxGeometry(GOAL_W, 6, 1.2)), glow(0x4ac8ff, 2.2));
+    bar.position.set(0, 3, sgn * (TABLE_H / 2 - 0.6));
+    bar.visible = false;
+    bar.noAO = true;
+    g.add(bar);
+    shieldBars.push(bar);
+  }
 
   // Puck trail (bounded line, updated in place).
   trailPos = new Float32Array(26 * 3);
@@ -497,6 +530,7 @@ export function buildArena(themeId: string, obstacles: readonly Obstacle[] = [])
   }
 
   // Obstacles.
+  obstacleMeshes = [];
   for (const o of obstacles) {
     const m = new Mesh(geo(new CylinderGeometry(o.r, o.r * 1.15, 2.8, seg(24))),
       phys(0x1a2038, { roughness: 0.3, metalness: 0.7, clearcoat: 0.6 }));
@@ -508,6 +542,7 @@ export function buildArena(themeId: string, obstacles: readonly Obstacle[] = [])
     rim.position.y = 1.2;
     m.add(rim);
     g.add(m);
+    obstacleMeshes.push(m);
   }
 
   // Drag target marker: grounded ring, never bloom-only.
@@ -728,6 +763,32 @@ export function render(dtRaw: number, prev: Pose | null, cur: Pose | null, alpha
     const [mwx, mwz] = toWorld(mx, my);
     malletMeshes[i]!.position.set(mwx, 0, mwz);
   }
+  // Arcade extras: hazards, the twin puck, the pickup, the effects on mallets and goals.
+  const ex = extras;
+  if (ex.hazards) ex.hazards.forEach((h, i) => { const m = obstacleMeshes[i]; if (m) { const [hx, hz] = toWorld(h.x, h.y); m.position.set(hx, 1.4, hz); } });
+  if (twinMesh) {
+    twinMesh.visible = !!ex.twin;
+    if (ex.twin) { const [tx, tz] = toWorld(ex.twin.x, ex.twin.y); twinMesh.position.set(tx, 0.8, tz); }
+  }
+  if (pickupMesh) {
+    pickupMesh.visible = !!ex.pickup;
+    if (ex.pickup) {
+      const [kx, kz] = toWorld(ex.pickup.x, ex.pickup.y);
+      pickupMesh.position.set(kx, 5 + (animated ? Math.sin(time * 3) * 1.2 : 0), kz);
+      pickupMesh.rotation.y += dt * 2;
+      ((pickupMesh.material as MeshStandardMaterial).emissive as Color).setHex(POWER_COLORS[ex.pickup.kind] ?? 0xffffff);
+    }
+  }
+  for (const i of [0, 1]) {
+    const grp = malletMeshes[i]!;
+    const scale = ex.grow?.[i] ? 1.5 : 1;
+    grp.scale.set(scale, 1, scale);
+    const ring = malletRings[i];
+    if (ring) (ring.material as MeshStandardMaterial).emissiveIntensity = 2.6 + (ex.charge?.[i] ?? 0) * 4 + (ex.frozen?.[i] ? -1.8 : 0);
+    const bar = shieldBars[i]; if (bar) bar.visible = !!ex.shield?.[i];
+    const strip = goalStrips[i]; if (strip) strip.scale.x = ex.shrink?.[i] ? 0.5 : 1;
+  }
+  if (puckMesh) puckMesh.visible = !(ex.ghost?.[0] || ex.ghost?.[1]) || (Math.floor(wall * 8) % 2 === 0);
   // trail
   for (let i = 25; i > 0; i--) { trailPos[i * 3] = trailPos[(i - 1) * 3]!; trailPos[i * 3 + 1] = trailPos[(i - 1) * 3 + 1]!; trailPos[i * 3 + 2] = trailPos[(i - 1) * 3 + 2]!; }
   trailPos[0] = wx; trailPos[1] = 0.8; trailPos[2] = wz;

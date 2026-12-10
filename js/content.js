@@ -2,7 +2,7 @@
 // and the daily ruleset. All content is data with identifier, seed, initial
 // state modifiers, goals, allowed mechanics, par values and theme.
 
-import { TABLE_W, TABLE_H } from './rules.js';
+import { RUSH_SECONDS, TABLE_W, TABLE_H } from './rules.js';
 
 export const CONTENT_VERSION = 1;
 export const RULESET_ID = 'glow-strikers/core';
@@ -190,7 +190,30 @@ export const LESSONS = [
 // Challenge modes: constrained goals. All deterministic and seeded.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Boss Cup: three championship matches, each with a moving arena hazard that is
+// none of the fixed layouts. Arcade strikes are on; the hazards' positions come
+// from the tick, so replays and saves agree.
+// ---------------------------------------------------------------------------
+
+function hazardPair(x, y, r, ax, ay, period, phase = 0) {
+  // Two hazards mirrored across the centre line, half a period apart.
+  return [
+    { x, y, r, move: { ax, ay, period, phase } },
+    { x, y: TABLE_H - y, r, move: { ax, ay, period, phase: phase + Math.PI } },
+  ];
+}
+
+export const BOSS_CUP = ['ch-boss-1', 'ch-boss-2', 'ch-boss-3'];
+
 export const CHALLENGES = [
+  {
+    id: 'ch-rush', name: '90-Second Rush', version: CONTENT_VERSION,
+    description: 'The puck speeds up for 90 seconds. Lead when the clock ends to win.',
+    seed: 0x905EC, targetScore: 5, timeLimitSeconds: RUSH_SECONDS, puckRule: 'rush', overtime: false,
+    obstacles: OBSTACLE_LAYOUTS.none, ai: { skill: 0.5 }, themeId: 'solar-foundry',
+    constraint: 'rush',
+  },
   {
     id: 'ch-blitz', name: 'Blitz Clock', version: CONTENT_VERSION,
     description: 'Win 3–0 before the 60-second clock runs out.',
@@ -233,11 +256,39 @@ export const CHALLENGES = [
     obstacles: OBSTACLE_LAYOUTS.gates, ai: { skill: 0.6 }, themeId: 'solar-foundry',
     constraint: 'layout-time',
   },
+  {
+    id: 'ch-boss-1', name: 'Boss: The Sweeper', version: CONTENT_VERSION, boss: true, arcade: true,
+    description: 'Boss Cup 1 of 3. A bumper sweeps each half. Arcade strikes on. First to 5.',
+    seed: 0xB055A1, targetScore: 5, timeLimitSeconds: 0,
+    obstacles: hazardPair(TABLE_W / 2, 66, 6, 28, 0, 420), ai: { skill: 0.62 }, themeId: 'neon-dusk',
+    constraint: 'boss',
+  },
+  {
+    id: 'ch-boss-2', name: 'Boss: Orbit Warden', version: CONTENT_VERSION, boss: true, arcade: true,
+    description: 'Boss Cup 2 of 3. Bumpers orbit in wide ovals. Arcade strikes on. First to 5.',
+    seed: 0xB055A2, targetScore: 5, timeLimitSeconds: 0,
+    obstacles: hazardPair(TABLE_W / 2, 70, 6.5, 24, 14, 540), ai: { skill: 0.74 }, themeId: 'violet-abyss',
+    constraint: 'boss',
+  },
+  {
+    id: 'ch-boss-3', name: 'Boss: Twin Moons', version: CONTENT_VERSION, boss: true, arcade: true,
+    description: 'Boss Cup 3 of 3. Four bumpers circle the table. Arcade strikes on. First to 7.',
+    seed: 0xB055A3, targetScore: 7, timeLimitSeconds: 0,
+    obstacles: [...hazardPair(TABLE_W / 2 - 20, 64, 5.5, 14, 16, 360), ...hazardPair(TABLE_W / 2 + 20, 76, 5.5, 14, 16, 360, Math.PI / 2)],
+    ai: { skill: 0.88 }, themeId: 'solar-foundry',
+    constraint: 'boss',
+  },
 ];
 
 // ---------------------------------------------------------------------------
 // Daily: one shared seed + ruleset per UTC day (immutable once published).
 // ---------------------------------------------------------------------------
+
+const DAILY_TWISTS_FROM = '2026-12-04';
+export const DAILY_TWISTS = [
+  { puckRule: 'fast-serve', twist: 'Fast serves', description: 'Every serve launches the puck faster.' },
+  { puckRule: 'live-rails', twist: 'Live rails', description: 'Rail rebounds add speed to the puck.' },
+];
 
 export function dailySeed(date = new Date()) {
   const y = date.getUTCFullYear(), m = date.getUTCMonth() + 1, d = date.getUTCDate();
@@ -249,13 +300,16 @@ export function dailyKey(date = new Date()) {
 }
 
 export function dailyConfig(date = new Date()) {
+  const day = dailyKey(date);
   const seed = dailySeed(date);
   const layouts = Object.keys(OBSTACLE_LAYOUTS);
   const layout = layouts[seed % layouts.length];
+  const days = Math.round((Date.parse(day) - Date.parse(DAILY_TWISTS_FROM)) / 86400000);
+  const twist = days >= 0 ? DAILY_TWISTS[days % DAILY_TWISTS.length] : null;
   return {
-    id: `daily-${dailyKey(date)}`,
+    id: `daily-${day}`,
     version: CONTENT_VERSION,
-    name: `Daily — ${dailyKey(date)}`,
+    name: `Daily — ${day}`,
     seed,
     ruleset: RULESET_ID,
     themeId: THEMES[seed % THEMES.length].id,
@@ -264,6 +318,7 @@ export function dailyConfig(date = new Date()) {
     obstacles: OBSTACLE_LAYOUTS[layout],
     ai: { skill: 0.55 + (seed % 30) / 100 },
     moveBudget: null,
+    ...twist,
     excluded: false, // a defective day would be flagged here, never silently replaced
   };
 }
@@ -322,5 +377,6 @@ export const ACHIEVEMENTS = [
   { key: 'streak_three', name: 'Heating Up', description: 'Win three matches in a row.' },
   { key: 'journey_mastery', name: 'Mastery Proven', description: 'Beat any Mastery stage in Journey.' },
   { key: 'century_goals', name: 'Century of Light', description: 'Score 100 goals across all play.' },
+  { key: 'boss_cup', name: 'Boss Cup Champion', description: 'Beat all three bosses in the Boss Cup.' },
   { key: 'daily_regular', name: 'Daily Regular', description: 'Complete the Daily challenge on three different days.' },
 ];

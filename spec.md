@@ -1,6 +1,6 @@
 # Glow Strikers — Game Design Document (running spec)
 
-**Status:** shipped on the StarHermit engine 1.55.0 (host API 1.55, `engine.minor=55`); this document describes the game as it runs today.
+**Status:** shipped on the StarHermit engine 1.62.0 (host API 1.62, `engine.minor=62`); this document describes the game as it runs today.
 **Version:** rules v1, content v1, ruleset build `1.0.0` (`js/session.js` `RULESET_BUILD`).
 
 ## 1. Overview
@@ -39,7 +39,7 @@ File map:
 
 ## 2. Vision and design pillars
 
-1. **The rails are the second player.** Bank shots off the luminous rails (restitution 0.92, no energy gain) are the intended way past a defender; lesson 5 teaches it and the AI's defensive lag rewards it. Rules in: symmetric obstacles, wide 44-unit goal mouths, a lively mallet coefficient (1.06). Rules out: curved shots, spin, power-ups, anything that makes the puck's path unreadable from the geometry.
+1. **The rails are the second player.** Bank shots off the luminous rails are the intended way past a defender; lesson 5 teaches it and the AI's defensive lag rewards it. Core rails use restitution 0.92. The Live rails Daily twist uses 1.04 with the same speed cap. The table has symmetric obstacles, wide 44-unit goal mouths, and a mallet coefficient of 1.06. Curved shots, spin, and power-ups are outside the core rules.
 2. **One fixed tick, one truth.** The whole game — solo, undo, replay verification and the hosted server script — runs the same `rules.step` at 60 Hz with a seeded RNG that only decides serve angles. Rules in: quantised commands, per-tick hashes, a server that never trusts client physics. Rules out: client-side prediction, variable time steps, cosmetic randomness touching outcomes.
 3. **Your half is yours.** The mallet can never cross the centre line, and every mode changes what you can do inside your half (clock, travel budget, bumpers) rather than the table itself. Rules in: budgets, shutouts, mastery targets. Rules out: asymmetric tables, opponent-side interaction.
 4. **Glow is information.** Every emissive surface means something: warm pink is you, cool cyan is the opponent, goal strips pulse while play is live, the drag marker is grounded (never bloom-only), rings breathe to show ownership. Rules in: five themes that recolour but never restate. Rules out: decorative glow on the play surface without a gameplay referent, effects that could hide the puck; ambient arena glow (floor grid, motes, pillar caps, underglow) stays off the table and dimmer than gameplay emissives.
@@ -75,7 +75,7 @@ File map:
 7. Move-limit check: both budgets ≤ 0 and post-collision puck speed < 5 u/s ends the match (`move-limit`).
 Then `checkTerminal` handles time limits.
 
-**Goals and serves** (`goal`, `serve`): a goal increments the scorer's score and `goals` stat, recentres the puck, and either ends the match (target reached, or any goal in overtime) or schedules a `goalPause` after which the **conceder receives** the serve. The serve speed is 70 u/s at a seeded angle within ±30° of the receiver's direction; the opening serve direction is a seeded coin flip.
+**Goals and serves** (`goal`, `serve`): a goal increments the scorer's score and `goals` stat, recentres the puck, and either ends the match (target reached, or any goal in overtime) or schedules a `goalPause` after which the **conceder receives** the serve. The standard serve speed is 70 u/s, Fast serves uses 110 u/s, and Rush increases from 70 to 135 u/s over its 90-second clock. The angle is seeded within ±30° of the receiver's direction. A seeded coin flip chooses the opening receiver.
 
 **Terminal states** (`TERMINAL`): `target-score` (first to `targetScore`, default 5), `time-limit` (clock expired with a leader, or tied with overtime disabled → `winner = -1`, a draw), `overtime-goal` (tied at the clock with overtime enabled → golden goal), `forfeit` (explicit command; also issued by the client when a Perfect Wall challenge concedes, and by the server when a seat is abandoned), `move-limit` (both budgets spent, puck at rest; tie → draw).
 
@@ -91,17 +91,35 @@ Local boards (`js/progress.js` `submitResult`) reject wrong rulesets or content 
 
 **Determinism and replay.** `Session` records commands with ticks, a hash every 60 ticks, and the final hash; `Session.verifyReplay` re-simulates from seed and commands and fails on the first mismatching hash. `rules.hash` is FNV-1a over a key-sorted serialization.
 
+### Arcade strikes (opt-in per match)
+
+`createMatch({ arcade: true })` switches on a second layer of rules; classic matches carry none of its state and serialize and hash exactly as before. Arcade is a choice in Quick Match and Practice, always on in the Boss Cup and in shot drills, and never on in Daily, Journey, the other Challenges or Hosted Play. Commands (`applyCommand`, recorded in the replay): `charge {on}`, `parry`, `power`; `legalActions` lists them. Each is rejected with `not-arcade` in a classic match.
+
+- **Charged strike.** Holding Charge (Space; a toggle button on touch) winds up for up to 60 ticks while the mallet moves at 80 % speed. A hit after at least 20 ticks is charged: outgoing pace × up to 1.45 and the speed cap rises from 300 to 380 u/s. A charged hit spends the wind-up (`charged` event).
+- **Spin and curve.** The mallet's sliding speed across the puck at contact becomes `puck.spin` (±4, × 0.045 per u/s, decaying 0.8 % a tick). Spin turns the puck's heading at 0.4 rad/s per unit, so a struck puck bends. A rail turns the spin into a sideways kick (11 u/s per unit) and spends half of it.
+- **Drop hit.** A contact with the mallet slower than 30 u/s (and no charge) keeps 5 % restitution, so the puck dies just over the line (`drop` event). The Daily rule `drop-hit` is the same contact without the rest of arcade.
+- **Parry.** `parry` opens a 10-tick block (70-tick cooldown). A puck arriving at 110 u/s or faster inside the window stops dead against the mallet (`parry` event), counts as a save when it was a threat, and adds one to the overdrive meter.
+- **Overdrive.** Each strike toward the rival's goal fills one of three meter pips; a full meter makes the next strike an overdrive (restitution 1.5, cap 380) and empties it. Conceding empties the conceder's meter.
+- **Power-ups.** Every 480 active ticks a pickup appears from the match stream, alternating halves; touching it with a mallet stores it (one held), and `power` uses it: *split* (a second puck for 8 s; a goal by either ends the point), *grow* (mallet ×1.5 for 8 s), *shrink* (the rival's goal halves for 8 s), *ghost* (the puck passes the rival's mallet for 3 s), *shield* (your goal is a wall for 5 s), *freeze* (the rival's mallet is pinned for 2 s), *magnet* (the puck is drawn to your mallet for 8 s). The AI parries, uses held power-ups and winds up, gated by skill.
+- **Moving hazards.** An obstacle with `move {ax, ay, period, phase}` orbits its base point as a pure function of `activeTicks`; the puck reflects off its velocity-relative surface. Content validation keeps every position of every hazard off the goal approaches and the spawn.
+- **Shot drills** (`drill {kind, speed, target}`; kinds curve, charge, drop, parry, bank, overdrive; paces slow 70 / steady 110 / fast 160 u/s): the rules serve the puck at the player every time, no rival moves, and each attempt resolves as a `drill-hit` or `drill-miss` (a goal that meets the kind's condition, a parry, a drop shot that stops 0–40 units past the centre line, or a miss when the puck stalls for 1 s or enters the player's goal). The drill ends with a win at `target` hits.
+
 ## 5. Modes and progression
 
 | Mode (title button) | Content | Opponent | Clock / rules | Ranked | Notes |
 |---|---|---|---|---|---|
-| Play (Quick Match) | random seed, no obstacles | skill 0.50 | first to 5, no clock, overtime on | no | runs as `practice` mode (undo available) |
-| Daily Challenge | `dailyConfig(UTC day)` | 0.55–0.84 by seed | first to 5, 120 s, golden goal | yes | layout = seed mod 6 of {none, pillars, gates, diamonds, cross, hive}, theme = seed mod 5; wins add the day to `dailyDays` |
+| Play (Quick Match) | random seed, no obstacles | skill 0.50 | first to 5, no clock, overtime on | no | runs as `practice` mode (undo available); optional Arcade strikes |
+| Daily Challenge | `dailyConfig(UTC day)` | 0.55–0.84 by seed | first to 5, 120 s, golden goal | yes | from 2026-12-04 UTC, Fast serves and Live rails alternate; layout = seed mod 6, theme = seed mod 5; wins add the match's original day to `dailyDays` |
+| 90-Second Rush | `ch-rush` | Club (0.5) | lead after 90 active seconds, ties draw | no | faster serves, less speed lost between impacts, and a live pace readout. Victories mark the challenge complete |
 | Journey | 40 authored stages | 0.20 → 0.95 | see below | mastery stages only | stage n unlocks when n−1 is completed; stars 1–3 |
-| Challenges | 6 fixed cards | 0.30–0.75 | per card | yes | Blitz Clock (3–0 in 60 s, no overtime), Tight Ledger (1500-unit budget, first to 2), Pinball Hive, Perfect Wall (shutout: any concession forfeits), Long Night (first to 9, skill 0.75), Needle Gates (gates, 90 s) |
+| Challenges | 6 fixed cards plus the 3-match Boss Cup | 0.30–0.75 | per card | yes | Blitz Clock (3–0 in 60 s, no overtime), Tight Ledger (1500-unit budget, first to 2), Pinball Hive, Perfect Wall (shutout: any concession forfeits), Long Night (first to 9, skill 0.75), Needle Gates (gates, 90 s) |
 | Learn | 6 lessons | none (lesson 6: skill 0.25) | goal-driven | no | each lesson requires the action; completing all six sets `tutorialDone` and unlocks Quick Learner |
-| Practice | random seed | Relaxed 0.25 / Club 0.50 / Pro 0.75 / Legend 0.92 | first to 5 | no | Restart and Undo available |
+| Practice | random seed | Relaxed 0.25 / Club 0.50 / Pro 0.75 / Legend 0.92 | first to 5 | no | Restart and Undo available; optional Arcade strikes; or a shot drill (curve, charge, drop hit, parry, bank shot, overdrive) at a slow, steady or fast puck pace, with no rival |
 | Hosted Play | StarHermit realtime room: create, quick join, join by code, friend invites | a second human, or the room's AI seat at 0.55 | first to 5, 180 s, golden goal | refereed and recorded by `server.js` (room result) | signed in only; room chat |
+
+**Boss Cup** (`BOSS_CUP`, three Challenges cards `ch-boss-1…3`): The Sweeper (a bumper sweeps each half, skill 0.62, first to 5), Orbit Warden (oval-orbit bumpers, 0.74, first to 5) and Twin Moons (four circling bumpers, 0.88, first to 7). Arcade strikes are on and the hazards move (section 4). Beating all three unlocks the Boss Cup Champion achievement.
+
+**Division ladder** (`js/progress.js`): Hosted Play results move `progression.ladder.points` (Rookie, Club, Pro, Elite, Legend); the lobby shows the division and the points to the next, and the results line shows the change and any promotion.
 
 **Journey curve** (`buildJourney`): stages sit in five bands of eight. AI skill = min(0.95, 0.18 + 0.02·i) (+0.08 on mastery). Layouts progress none → pillars → gates → diamonds → cross → hive by band, stepping early in the last two stages of each band. Band 2+ adds a clock, max(75, 150 − 2·i) seconds. Band 3+ adds a player-only travel budget on every third stage, max(2600, 5200 − 60·i) units. Mastery stages (every 8th) play to 7 and post to the journey board. Each band uses the next of the five themes.
 
@@ -121,11 +139,14 @@ Actions (`starhermit.txt`; players rebind keys and pads in the runtime's Options
 | `camera` | C | right-stick press | recentre the camera (0.9 s transition) |
 | `hint` | H | North | caption + announcement |
 | `board` | B | Select | toggle the board-state narration |
+| `charge` | Space (hold) | right trigger | wind up a charged strike (arcade matches) |
+| `parry` | F | East | open the parry window (arcade matches) |
+| `power` | E | right shoulder | use the held power-up (arcade matches) |
 
 | Input | Desktop | Phone | Effect |
 |---|---|---|---|
 | Pointer on the table | mouse movement moves the mallet (no press) unless **Hold to aim** is on; a press-drag always does | a finger dragging on the table (a press that starts off the HUD's buttons) | target ring; mallet follows at ≤ 150 u/s |
-| HUD buttons | Pause (II), Undo (Practice/Learn), Board state | same | as the actions |
+| HUD buttons | Pause (II), Undo (Practice/Learn), Board state; in arcade matches Charge (a toggle that the strike releases), Parry and the held power-up's name | same | as the actions; the overdrive meter or a drill's hits and misses show at the top |
 
 Input is taken only while a match is live and no screen is open (`inputAllowed`); a press is decided after the frame's UI is built, so presses on HUD buttons never move the mallet. In a hosted match from seat 1 the camera sits at the far end and the arrows are mirrored, so your mallet is always the near one. Haptics (`vibrate`, the game's Haptics setting): 8 ms on a strike, 60 ms on a goal. Backgrounding the window (`onSuspend`) pauses a solo match.
 
@@ -157,7 +178,7 @@ Must never be cut off: the objective and both score pills, the pause button, the
 
 **Graphics.** ACES filmic tone mapping (exposure 1); a hemisphere fill, a key directional light with a PCF soft shadow in the page's fitted orthographic box and a cool point fill, intensities three.js r160's as written. With reflections on, `PMREMGenerator.fromScene(new RoomEnvironment(renderer), 0.04)` is the scene environment and every standard material's own envMap, so, as in r160, the pieces' tuned `envMapIntensity` (surface 0.08, mallets 0.25, puck 0.3, rail housings 0.4) scales it. Detailed tiers with the physical budget use clearcoated `MeshPhysicalMaterial` on the table, surface, puck, mallets, rails and bumpers; Balanced uses `MeshStandardMaterial`, Low Lambert. Burst particles are one `Points` pool with an HDR-bright core (additive); ambient light motes drift up around (never over) the table; pillar caps shimmer and the floor grid breathes (animated tiers; frozen under reduced motion). On menus and in the lobby the renderer draws an attract view: the pieces at rest and the camera orbiting slowly; starting a match eases into the play framing. Post effects are the runtime's: `renderer.ao` (GTAO radius 6, 8 or 16 samples, blend 0.7), `renderer.bloom` (strength = theme bloom × 0.75, radius 0.5, threshold 0.9: rails, rings, strips and hot highlights bloom), `renderer.grade` (display space: contrast 0.11, saturation 1.12, cool shadows / warm highlights split 0.2–0.8, vignette 0.28 from 0.38 to 0.9) and `renderer.antialias`.
 
-**Graphics levels.** The runtime's Options › Graphics owns Auto and the ten levels, render scale, the frame-rate limit and the readout; the effects the engine owns (key-light shadows and their map size, AO resolution and samples, bloom resolution, the grade, the anti-aliasing mode) are the level's own (`levelSettings()`, the table every StarHermit game reads), and the game keys its art by the level's tier (`native/quality.ts`) from the browser build's preset table; at each tier's anchor level (quantum, molecular, terrestrial, galactic) Low/Balanced/High/Ultra keep the old look per tier. The levels between follow the engine's table (atomic adds the grade and FXAA; stellar full-resolution AO and bloom with 4096 shadows).:
+**Graphics levels.** The runtime's Options › Graphics owns Auto, Custom, the ten levels, render scale, the frame-rate limit and the readout. The effects the engine owns (key-light shadows and their map size, AO resolution and samples, bloom resolution, the grade, the anti-aliasing mode) are the level's own (`levelSettings()`, the table every StarHermit game reads), and the game keys its art by the level's tier (`native/quality.ts`) from the browser build's preset table. At each tier's anchor level (quantum, molecular, terrestrial, galactic) Low/Balanced/High/Ultra keep the old look per tier. The levels between follow the engine's table (atomic adds the grade and FXAA, and stellar uses full-resolution AO and bloom with 4096 shadows). Auto selects the base level and its resolution and effect budgets. Custom can reduce the game's requested shadows, anti-aliasing, ambient occlusion, bloom, and color grading.
 
 | Tier | Shadows | AO | Bloom | Grade | AA | Reflections | Particles | Motion | Detail | Materials | Surface | LOD | Pillars | Motes | Sparks |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -166,7 +187,7 @@ Must never be cut off: the objective and both score pills, the pause button, the
 | High | 2048 | on | on | on | SMAA | on | high | animated | detailed | Physical | 512 | 1 | 16 | 180 | 1× |
 | Ultra | 4096 | high | on | on | MSAA | on | high | animated | detailed | Physical | 1024 | 1.5 | 24 | 300 | 1.5× |
 
-Motes and sparks grow with the level's particle budget against the tier's anchor level (at most 2×); the burst pool holds at most 1,200 particles. A level change that alters the material class, surface size, LOD or pillar count rebuilds the arena. The browser build's per-category overrides, adaptive resolution and frosted menu blur are not offered (the runtime's Options choose a level and hold the frame rate).
+Motes and sparks grow with the level's particle budget against the tier's anchor level (at most 2×); the burst pool holds at most 1,200 particles. A level change that alters the material class, surface size, LOD or pillar count rebuilds the arena.
 
 **Visual assets the design calls for:** title key art (`assets/key-art.webp`), a victory and a defeat illustration for the results card (`assets/results-victory.webp`, `assets/results-defeat.webp`), the store cover (`coverart.png`) derived from the key art, and the icon/favicon pair. No hero 3D model: mallets and puck are procedural so every theme can recolour their emissives.
 
@@ -220,7 +241,7 @@ Every player-facing string ships in nine locales: **en-US, en-GB, es-419, es-ES,
 
 ## 12. StarHermit integration
 
-`starhermit.txt`: `name`, `description`, `owner`, `server=server.js`, `cover=cover.jpg`, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, `engine.capabilities=platform,storage,clipboard`, the `control.*` / `engine.gamepad.*` / `engine.group.*` lines of section 6.
+`starhermit.txt`: `name`, `description`, `owner`, `server=server.js`, `cover=cover.jpg`, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.62.0`, `engine.minor=62`, `engine.capabilities=platform,storage,clipboard`, the `control.*` / `engine.gamepad.*` / `engine.group.*` lines of section 6. Memory limits are unset, so the 1.62 device budgets apply. File images use automatic texture fitting; procedural surface maps are DataTextures and are not fitted.
 
 - **Player:** `player()`; the title shows "Playing as <name> · cloud save synced/saving…/offline". Guests see **Sign in with StarHermit** (`requestSignIn`); signed in, **Invite a friend** copies the invite link (`clipboard.writeText`).
 - **Saves** (`starhermit:storage` `saves`, schema 1): the progress document of `js/progress.js` — cleared stages, stars, totals, streaks, lessons, daily days, challenges, cosmetics, achievements and personal-best boards — on the device and in the account's cloud slot; a conflict merges both copies (`mergeSaves`: unions, the best stars, the larger counts, the earliest unlock; the current streak and cosmetics stay this device's), and an account save that replaced the device's is merged in. **Migration:** the browser build's slot `game:<slug>` (the JS SDK's zipped `save.json` holding `{ checksum, payload }`) shows as foreign; the game verifies the checksum, merges its progress, takes its game settings where this account has none (captions, palette, hold to aim, timing assistance, haptics, left-handed, tutorial flag) and replaces the slot once (`replaceForeign`). Guests' old browser localStorage progress does not carry over.
@@ -233,7 +254,7 @@ Every player-facing string ships in nine locales: **en-US, en-GB, es-419, es-ES,
 
 ## 13. Technical architecture
 
-- **Solo loop:** `setFixedRate(60)`; per fixed step while a match is live and no screen is open: keyboard/stick → AI move → `Session.tick` → events → lesson evaluation → HUD; with Timing assistance a step is skipped every so often (85 %). `onRender` interpolates the previous and current positions with the runtime's alpha. Lesson delays count fixed steps. Only `Session` mutates rules state.
+- **Solo loop:** `setFixedRate(60)`; per fixed step while a match is live and no screen is open: keyboard/stick → AI move → `Session.tick` → events → lesson evaluation → HUD; with Timing assistance a step is skipped every so often (85 %). A presented frame plans at most five of those steps; a live solo match replays the steps that frame dropped, up to 120, still one rules tick each, so a slow renderer stays on the clock. Hosted matches do not (the server steps). `onRender` interpolates the previous and current positions with the runtime's alpha. Lesson delays count fixed steps. Only `Session` mutates rules state.
 - **Hosted referee** (`server.js`, `tickRateHz: 30`): `createSession` with `ctx.room` seats the frozen roster (team 0 = seat 0 at y = 0, team 1 = seat 1; AI seats and empty seats play `js/ai.js` at skill 0.55) and creates a first-to-5, 180 s match with golden-goal overtime seeded from `ctx.random`. It waits for both players' sockets (`ctx.presence[*].online`, at most 15 s), then each tick applies the latest realtime input per player (`ctx.inputs[i].from` → seat; the rules clamp the target into that player's half), runs `round(elapsed / 16.7 ms)` rules steps (1–6) with the AI, and broadcasts a snapshot `{ type: 'snap', k, ph, pt, p, m, s, at, tl, ot, ev }` (positions to 0.01). A player whose presence is `left` (left the room) or offline for 30 s forfeits; `{ type: 'forfeit' }` concedes. At the terminal state it broadcasts `{ type: 'over', winner, reason, scores, breakdown, finalHash }` and returns `result` `{ kind, reason, winnerSeat, winnerUserId, teamScores }`. The AI's memory and the rules state are serialized into `sessionState` every tick (`Rules.serialize`, `createAI({ saved })`), since the script keeps nothing between invocations. Other sessions are score posting (the former `score-script.js`).
 - **Persistence:** section 12; nothing else is stored.
 - **Content validation** (`validateContent`) runs at start (a warning) and in tests.
@@ -269,7 +290,8 @@ Every player-facing string ships in nine locales: **en-US, en-GB, es-419, es-ES,
 ## 16. Known limitations
 
 - Hosted Play could not be played live here (two signed-in clients on the platform): the referee is tested in node and in the platform's Jint worker, the client side follows the wiki's rooms and game-socket contract.
-- Hosted matches are recorded on the room (script `result`) but post no leaderboard score or Elo, as before.
+- Hosted matches are recorded on the room (script `result`) and move the player's division ladder on this device's save (Rookie 0, Club 100, Pro 250, Elite 450, Legend 700 points; a win +25, +12 against the room's AI seat, a loss −15, a draw 0; the merge of two devices keeps the side that has played more rated matches), but post no leaderboard score.
+- A spectator seat is not offered: a platform room seats only its teams' players and broadcasts only to its roster, so a third person cannot watch a hosted match.
 - Leaderboards: only Daily and won Challenge match scores reach the platform board (client total, range-checked by the script — the user's decision for solo modes); other personal bests are in the save document. Achievements stay in the save document (not platform achievements).
 - Theme is chosen by content only; `cosmetics.theme` is fixed at Neon Dusk with no picker.
 - Only budget rejections count as invalid actions; `checkTerminal` has an unreachable overtime branch (harmless, kept for replay compatibility).
@@ -291,9 +313,11 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.62.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+
+Unset memory limits follow the device (1.62): a higher Options graphics level does not raise gpu, mesh, image, heap or instance budgets. File images (key art, results, icon) upload through automatic texture fitting. Procedural surface maps stay DataTextures at the size the level asks for (at most 1024). The table stays under the standing instance and memory ceilings, so `engine.limits` is not raised. Run meshes, architectural rooms, model thumbnails and UI search lists are unused: the arena is a few procedural meshes and the menus are short button lists. There is no idle timeout; the menu orbit is the title and lobby backdrop, and the cursor stays visible there.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -302,5 +326,3 @@ Browser rendering uses the engine's asynchronous pipeline creation so newly enco
 Higher graphics tiers use native per-object motion blur for moving pieces and effects. Camera motion stays sharp, lower tiers omit the effect, and the runtime's Motion blur and Reduce motion preferences remain authoritative.
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
-
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.

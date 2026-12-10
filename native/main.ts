@@ -16,17 +16,20 @@ import { withLanguageRender as __l10nRender } from "./l10n/menu.ts";
 //
 // The simulation clock is the runtime's fixed steps (60 a second, the rules'
 // DT): one rules tick a step while a solo match is live (timing assistance
-// runs it at 85 %, as before), so pausing, a hidden window and a slow frame
-// never move the puck, and play scripts replay exactly. The lessons' delays
-// count the same steps.
-import { frame, levelSettings, onFixedUpdate, onPreferencesChange, onQuit, onRender, onStart, onSuspend, onUpdate, preferences, setFixedRate } from "starhermit:engine";
+// runs it at 85 %, as before), so pausing and a hidden window never move
+// the puck, and play scripts that present on time replay exactly. A presented
+// frame only plans five of those steps and drops the rest; on a slow GPU the
+// countdown then never finishes, so a late frame replays its dropped steps
+// as whole ticks (capped). The lessons' delays count the same steps.
+import { frame, levelSettings, onFixedUpdate, onPreferencesChange, onQuit, onRender, onStart, onSuspend, onUpdate, preferences, setFixedRate, stats } from "starhermit:engine";
 import { onAction, onPointerButton, onTouch, pointer, primaryPointer, value, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onPlayerChange, onSessionEnded, player, serverNow } from "starhermit:platform";
 import * as rules from "../js/rules.js";
+import { applyLadderResult } from "../js/progress.js";
 import { Session } from "../js/session.js";
 import { createAI } from "../js/ai.js";
-import { JOURNEY, LESSONS, CONTENT_VERSION, RULESET_ID, dailyConfig, dailyKey, validateContent } from "../js/content.js";
+import { BOSS_CUP, JOURNEY, LESSONS, CONTENT_VERSION, RULESET_ID, dailyConfig, dailyKey, validateContent } from "../js/content.js";
 import * as audio from "./audio.ts";
 import { P, T, onLanguage, type Vars } from "./i18n.ts";
 import { Hosted, type Over, type Snap } from "./net.ts";
@@ -40,9 +43,10 @@ const DT = rules.DT;
 type State = ReturnType<typeof rules.createMatch>;
 type Breakdown = ReturnType<typeof rules.resultBreakdown>;
 export type Content = {
-  id: string; name?: string; seed: number; targetScore: number; timeLimitSeconds?: number; obstacles?: { x: number; y: number; r: number }[];
+  id: string; name?: string; seed: number; targetScore: number; timeLimitSeconds?: number; obstacles?: { x: number; y: number; r: number; move?: { ax: number; ay: number; period: number; phase?: number } }[];
   moveBudget?: number[] | null; overtime?: boolean; ai?: { skill: number } | null; themeId?: string; index?: number; mastery?: boolean;
   mechanics?: string[]; par?: { winBy: number; underSeconds: number }; shutout?: boolean; description?: string; difficulty?: string; version?: number;
+  puckRule?: string; twist?: string; arcade?: boolean; boss?: boolean; drill?: { kind: string; speed: string; target: number };
 };
 export type Lesson = (typeof LESSONS)[number];
 export type Mode = "learn" | "journey" | "daily" | "practice" | "challenge" | "hosted";
@@ -61,6 +65,18 @@ export const DIFFICULTIES = [
   { name: "Relaxed", skill: 0.25 }, { name: "Club", skill: 0.5 }, { name: "Pro", skill: 0.75 }, { name: "Legend", skill: 0.92 },
 ];
 
+/** Shot drills, in the order Practice lists them; each is a rules drill kind. */
+export const DRILL_KINDS = ["curve", "charge", "drop", "parry", "bank", "overdrive"] as const;
+export const DRILL_NAMES: Record<string, string> = { curve: "Curve drill", charge: "Charge drill", drop: "Drop-hit drill", parry: "Parry drill", bank: "Bank-shot drill", overdrive: "Overdrive drill" };
+export const DRILL_TIPS: Record<string, string> = {
+  curve: "Hit across the puck so it bends, and score with the bend.",
+  charge: "Hold Charge, then strike for a fast, flat shot, and score with it.",
+  drop: "Strike gently so the puck dies just past the centre line.",
+  parry: "Tap Parry as the fast puck arrives to stop it dead.",
+  bank: "Score after the puck has banked off a rail.",
+  overdrive: "Fill the meter with strikes, then score with the overdrive hit.",
+};
+export const DRILL_PACES = ["slow", "steady", "fast"] as const;
 export const settings = platform.settings;
 export const hosted = new Hosted({
   lobby: () => undefined,
@@ -91,13 +107,17 @@ export const app = {
   keyTarget: null as { x: number; y: number } | null,
   setup: null as SetupView | null,
   practiceDifficulty: 1,
+  /** Setup choices: arcade strikes on or off, the shot drill (0 = a match), and its puck pace. */
+  arcade: false,
+  drillIdx: 0,
+  drillSpeed: 1,
   results: null as ResultsView | null,
   lb: null as null | { platform: { ok: boolean; entries: platform.BoardRow[] } | null | "loading"; daily: ReturnType<typeof platform.getBoard>; journey: ReturnType<typeof platform.getBoard> },
   // HUD
   objective: "",
   scores: [0, 0] as number[],
   clock: "0:00",
-  budget: null as string | null,
+  edgeStatus: null as string | null,
   banner: null as { text: string; until: number; assertive: boolean } | null,
   caption: null as { text: string; until: number } | null,
   boardState: false,
@@ -158,6 +178,7 @@ export function openOverlay(name: "settings" | "help"): void {
 export function closeOverlay(): void { showScreen(app.returnTo === "pause" ? "pause" : "title"); }
 
 export function goTitle(): void {
+  clearArcade();
   if (app.mode === "hosted") void hosted.leave();
   app.mode = null;
   app.session = null;
@@ -174,7 +195,7 @@ export function goTitle(): void {
 
 // ------------------------------------------------------------------ match lifecycle
 function configFromContent(c: Content): Parameters<typeof rules.createMatch>[0] {
-  return { seed: c.seed, targetScore: c.targetScore, timeLimitSeconds: c.timeLimitSeconds ?? 0, obstacles: c.obstacles ?? [], moveBudget: c.moveBudget ?? null, overtime: c.overtime !== false };
+  return { seed: c.seed, targetScore: c.targetScore, timeLimitSeconds: c.timeLimitSeconds ?? 0, obstacles: c.obstacles ?? [], moveBudget: c.moveBudget ?? null, overtime: c.overtime !== false, ...(c.puckRule ? { puckRule: c.puckRule } : {}), ...(c.arcade ? { arcade: true } : {}), ...(c.drill ? { drill: c.drill } : {}) };
 }
 function snapshotPositions(s: State): Pose {
   return { puck: { x: s.puck.x, y: s.puck.y }, mallets: [{ x: s.mallets[0]!.x, y: s.mallets[0]!.y }, { x: s.mallets[1]!.x, y: s.mallets[1]!.y }] };
@@ -186,7 +207,7 @@ export function startMatch(contentCfg: Content, mode: Mode, meta: { lesson?: Les
   app.session = new Session(configFromContent(contentCfg), {
     mode, contentId: contentCfg.id, ruleset: RULESET_ID, contentVersion: contentCfg.version ?? CONTENT_VERSION, ranked: !!meta.ranked,
   });
-  app.ai = meta.noAI ? null : createAI({ skill: contentCfg.ai?.skill ?? 0.5, player: 1, seed: contentCfg.seed });
+  app.ai = meta.noAI || contentCfg.drill ? null : createAI({ skill: contentCfg.ai?.skill ?? 0.5, player: 1, seed: contentCfg.seed });
   app.lesson = meta.lesson ?? null;
   if (app.lesson) setupLesson(app.lesson);
   app.paused = false;
@@ -197,12 +218,12 @@ export function startMatch(contentCfg: Content, mode: Mode, meta: { lesson?: Les
   app.clockWarned = false;
   app.results = null;
   timers.length = 0;
+  clearArcade();
   render.buildArena(contentCfg.themeId ?? platform.save.progression.cosmetics.theme, contentCfg.obstacles ?? []);
+  syncArcade(app.session.state);
   render.transitionToPlay(0);
   showScreen(null);
   app.scores = [0, 0];
-  const st = app.session.state;
-  app.budget = st.moveBudget ? T("Budget {n} u", { n: Math.round(st.moveBudget[0]!) }) : null;
   setObjective();
   banner(mode === "learn" ? T(app.lesson!.title) : cfgName(contentCfg), false);
   updateHud();
@@ -213,6 +234,9 @@ export function setObjective(): void {
   const s = app.session?.state;
   if (!s) return;
   if (app.mode === "learn") { setObjectiveText(T(app.lesson!.text)); return; }
+  if (s.config.puckRule === "rush") { setObjectiveText(T("Lead at the horn")); return; }
+  const drill = arcState(s)?.drill;
+  if (drill) { setObjectiveText(T(DRILL_NAMES[drill.kind]!)); return; }
   const parts = [T("First to {n}", { n: s.targetScore })];
   if (s.timeLimitTicks) parts.push(T("beat the clock"));
   if (app.matchCfg?.shutout) parts.push(T("concede nothing"));
@@ -240,7 +264,7 @@ function endMatch(): void {
   const hasNext = nextIdx >= 0 && nextIdx < JOURNEY.length && won;
   // Signed in: Daily matches (not draws) and won Challenges post their match
   // score (your goals × 10 − conceded) to the platform's high-score board.
-  const lbScore = (app.mode === "daily" && !draw) || (app.mode === "challenge" && won) ? s.scores[0]! * 10 - s.scores[1]! : null;
+  const lbScore = (app.mode === "daily" && !draw) || (app.mode === "challenge" && won && s.config.puckRule !== "rush") ? s.scores[0]! * 10 - s.scores[1]! : null;
   const post = lbScore != null && platform.signedIn();
   app.results = {
     headline: headlineFor(won, draw), sub: cfgName(app.matchCfg), breakdown,
@@ -288,7 +312,7 @@ function resolveProgression(won: boolean, draw: boolean, breakdown: Breakdown): 
     }
   }
   if (app.mode === "daily" && !draw) {
-    const key = dailyKey(today());
+    const key = cfg.id.slice("daily-".length);
     if (won && !p.dailyDays.includes(key)) {
       p.dailyDays.push(key);
       if (p.dailyDays.length >= 3) tryUnlock("daily_regular");
@@ -297,7 +321,8 @@ function resolveProgression(won: boolean, draw: boolean, breakdown: Breakdown): 
   }
   if (app.mode === "challenge" && won) {
     if (!p.challengesDone.includes(cfg.id)) p.challengesDone.push(cfg.id);
-    platform.submitResult("challenge", { ...base, boardKey: cfg.id, score: s.scores[0]! * 10 - s.scores[1]! });
+    if (BOSS_CUP.every((id) => p.challengesDone.includes(id))) tryUnlock("boss_cup");
+    if (s.config.puckRule !== "rush") platform.submitResult("challenge", { ...base, boardKey: cfg.id, score: s.scores[0]! * 10 - s.scores[1]! });
   }
   return unlocked;
 }
@@ -313,6 +338,9 @@ function computeStars(cfg: Content, s: State): number {
 /** Delays counted in fixed steps (the browser build's setTimeouts). */
 const timers: { at: number; fn: () => void }[] = [];
 let stepCount = 0;
+let fixedThisFrame = 0;
+/** Dropped steps replayed in one frame, so a multi-second hitch cannot fast-forward a whole match. */
+const CATCHUP_STEPS = 120;
 function after(ms: number, fn: () => void): void { timers.push({ at: stepCount + Math.round(ms / (1000 * DT)), fn }); }
 
 function setupLesson(lesson: Lesson): void {
@@ -413,8 +441,9 @@ export function quickPlay(): void {
 export function openDaily(): void {
   const d = dailyConfig(today()) as Content;
   const secs = secondsUntilNextDaily();
+  const shared = T("One shared seed for everyone today. Ranked. Next daily in {h}h {m}m.", { h: Math.floor(secs / 3600), m: Math.floor((secs % 3600) / 60) });
   app.setup = {
-    title: cfgName(d), description: T("One shared seed for everyone today. Ranked. Next daily in {h}h {m}m.", { h: Math.floor(secs / 3600), m: Math.floor((secs % 3600) / 60) }),
+    title: cfgName(d), description: d.description ? `${T(d.description)} ${shared}` : shared,
     targetScore: d.targetScore, timeLimitSeconds: d.timeLimitSeconds ?? 0, ranked: true, practice: false, content: d,
   };
   showScreen("setup");
@@ -432,7 +461,7 @@ export function openStage(stage: Content): void {
   showScreen("setup");
 }
 export function openChallenge(c: Content): void {
-  app.setup = { title: T(c.name!), description: T(c.description!), targetScore: c.targetScore, timeLimitSeconds: c.timeLimitSeconds ?? 0, ranked: true, practice: false, content: c };
+  app.setup = { title: T(c.name!), description: T(c.description!), targetScore: c.targetScore, timeLimitSeconds: c.timeLimitSeconds ?? 0, ranked: c.puckRule !== "rush", practice: false, content: c };
   showScreen("setup");
 }
 export function begin(): void {
@@ -445,6 +474,11 @@ export function begin(): void {
       id: "practice", name: `Practice — ${d.name}`, difficulty: d.name, seed: (Math.random() * 2 ** 31) >>> 0,
       targetScore: 5, timeLimitSeconds: 0, obstacles: [], ai: { skill: d.skill }, themeId: platform.save.progression.cosmetics.theme, version: CONTENT_VERSION,
     };
+  }
+  if (cfg.practice || content.id === "quick") {
+    const kind = cfg.practice ? DRILL_KINDS[app.drillIdx - 1] : undefined;
+    if (kind) content = { ...content, id: "practice", name: DRILL_NAMES[kind], arcade: true, targetScore: 5, drill: { kind, speed: DRILL_PACES[app.drillSpeed]!, target: 5 } };
+    else if (app.arcade) content = { ...content, arcade: true };
   }
   startMatch(content, modeOf(content), { ranked: cfg.ranked });
 }
@@ -538,7 +572,7 @@ function hostedStart(): void {
   app.matchCfg = { id: `hosted-${hosted.joinCode ?? (hosted.room?.id ?? "").slice(0, 6)}`, seed: 0, targetScore: 5, ai: null };
   app.scores = [0, 0];
   app.clock = "0:00";
-  app.budget = null;
+  app.edgeStatus = null;
   app.clockWarned = false;
   render.buildArena(platform.save.progression.cosmetics.theme, []);
   render.transitionToPlay(hosted.seat);
@@ -567,9 +601,12 @@ function hostedOver(o: Over): void {
   render.feedback("terminal", null, 4);
   const seats = hosted.table?.seats;
   const b = o.breakdown as unknown as Breakdown;
+  const ladder = applyLadderResult(platform.save.progression, won ? "win" : draw ? "draw" : "loss", !!seats?.[opp]?.ai);
+  platform.flush();
+  const climbed = ladder.after.index > ladder.before.index, fell = ladder.after.index < ladder.before.index;
   app.results = {
     headline: won ? "Victory" : draw ? "Draw" : "Defeat",
-    sub: T("Hosted room {room} · authoritative hash {hash}", { room: hosted.joinCode ?? "—", hash: o.finalHash }),
+    sub: `${T("Hosted room {room} · authoritative hash {hash}", { room: hosted.joinCode ?? "—", hash: o.finalHash })} · ${T("Division {name} · {points} points ({delta})", { name: T(ladder.after.name), points: ladder.after.points, delta: `${ladder.delta >= 0 ? "+" : ""}${ladder.delta}` })}${climbed ? " · " + T("Promoted to {name}!", { name: T(ladder.after.name) }) : fell ? " · " + T("Moved down to {name}", { name: T(ladder.after.name) }) : ""}`,
     breakdown: { ...b, players: [b.players[me]!, b.players[opp]!] },
     names: [yourName(), seats?.[opp]?.ai ? T("AI") : (seats?.[opp]?.name ?? T("Opponent"))],
     achievements: [], stars: null, next: null, canRetry: false, lb: null,
@@ -594,8 +631,66 @@ function hostedEnded(reason: "signed-out" | "terms-required" | "unavailable" | "
   }
 }
 
+// ------------------------------------------------------------------ arcade
+export interface ArcMallet { x: number; y: number; charge: number; charging: boolean; parryCd: number; grow: number; shield: number; shrink: number; ghost: number; freeze: number }
+export interface ArcState {
+  mallets: ArcMallet[];
+  arcade: { meter: number[]; power: (string | null)[]; pickup: { x: number; y: number; kind: string } | null; twin: { x: number; y: number } | null };
+  drill?: { kind: string; done: number; target: number; misses: number };
+  config: { obstacles: { x: number; y: number }[] };
+}
+/** The match's arcade view (null in classic matches): the rules state carries these fields only when arcade is on. */
+export function arcState(s: State | null | undefined): ArcState | null {
+  return s && (s as unknown as { arcade?: unknown }).arcade ? (s as unknown as ArcState) : null;
+}
+/** The arcade pieces the HUD and the arena draw, refreshed after every rules tick. */
+export const arc = { on: false, meter: 0, power: null as string | null, charge: 0, parryReady: true, drill: null as null | { kind: string; done: number; target: number; misses: number } };
+export const POWER_NAMES: Record<string, string> = { split: "Split", grow: "Grow", shrink: "Shrink", ghost: "Ghost", shield: "Shield", freeze: "Freeze", magnet: "Magnet" };
+function syncArcade(state: State): void {
+  const s = arcState(state);
+  if (!s) return;
+  const a = s.arcade;
+  arc.on = true;
+  arc.meter = a.meter[0]!;
+  arc.power = a.power[0] ?? null;
+  arc.charge = s.mallets[0]!.charge / rules.CHARGE_MAX;
+  arc.parryReady = s.mallets[0]!.parryCd <= 0;
+  arc.drill = s.drill ? { kind: s.drill.kind, done: s.drill.done, target: s.drill.target, misses: s.drill.misses } : null;
+  const m = s.mallets;
+  render.setExtras({
+    hazards: s.config.obstacles.map((o) => ({ x: o.x, y: o.y })),
+    twin: a.twin ? { x: a.twin.x, y: a.twin.y } : null,
+    pickup: a.pickup ? { x: a.pickup.x, y: a.pickup.y, kind: a.pickup.kind } : null,
+    grow: [m[0]!.grow > 0, m[1]!.grow > 0], shield: [m[0]!.shield > 0, m[1]!.shield > 0], shrink: [m[0]!.shrink > 0, m[1]!.shrink > 0],
+    ghost: [m[0]!.ghost > 0, m[1]!.ghost > 0], frozen: [m[0]!.freeze > 0, m[1]!.freeze > 0],
+    charge: [m[0]!.charge / rules.CHARGE_MAX, m[1]!.charge / rules.CHARGE_MAX],
+  });
+}
+function clearArcade(): void { arc.on = false; arc.drill = null; render.setExtras(null); }
+export function toggleCharge(on?: boolean): void {
+  const s = app.session;
+  const a = arcState(s?.state);
+  if (!s || !a || !inputAllowed()) return;
+  const want = on ?? !a.mallets[0]!.charging;
+  s.act(0, "charge", { on: want });
+}
+export function doParry(): void {
+  const s = app.session;
+  if (!s || !arcState(s.state) || !inputAllowed()) return;
+  const res = s.act(0, "parry") as { ok: boolean };
+  if (!res.ok) audio.event("invalid");
+}
+export function usePower(): void {
+  const s = app.session;
+  if (!s || !arcState(s.state) || !inputAllowed()) return;
+  const res = s.act(0, "power") as { ok: boolean };
+  if (!res.ok) audio.event("invalid");
+}
+export function arcadeActive(): boolean { return !!arcState(app.session?.state) && app.mode !== "hosted"; }
+export function winding(): boolean { return !!arcState(app.session?.state)?.mallets[0]?.charging; }
+
 // ------------------------------------------------------------------ events
-type GameEvent = { type: string; player?: number; scorer?: number; speed?: number; x?: number; y?: number; remaining?: number; scores?: number[] };
+type GameEvent = { type: string; kind?: string; done?: number; player?: number; scorer?: number; speed?: number; x?: number; y?: number; remaining?: number; scores?: number[] };
 /** Sounds, effects, banners and captions for the rules' events; `me` is your seat (scorer and player are seats). */
 function handleEvents(events: GameEvent[], puck: { x: number; y: number }, me = 0): void {
   for (const e of events) {
@@ -612,6 +707,19 @@ function handleEvents(events: GameEvent[], puck: { x: number; y: number }, me = 
         if (app.session && e.player === 0 && app.session.state.stats[0]!.saves > app.lastSaves) audio.event("save");
         if (app.session) app.lastSaves = app.session.state.stats[0]!.saves;
         break;
+      case "charged": case "overdrive":
+        render.feedback("goal", { x: app.session?.state.puck.x ?? 50, y: app.session?.state.puck.y ?? 100 }, 2);
+        audio.event("strike", { speed: 300 });
+        if (e.player === me) caption(e.type === "overdrive" ? T("Overdrive strike!") : T("Charged strike!"));
+        break;
+      case "drop": if (e.player === me) caption(T("Drop hit")); audio.event("wall"); break;
+      case "parry": render.feedback("strike", { x: e.x!, y: e.y! }, 3); audio.event("save"); if (e.player === me) caption(T("Parried!")); break;
+      case "pickup": audio.event("achievement"); if ((e as { player?: number }).player === me) caption(T("Power-up: {name}", { name: T(POWER_NAMES[(e as { kind?: string }).kind ?? ""] ?? "") })); break;
+      case "pickup-spawn": audio.event("ui"); break;
+      case "power": audio.event("go"); caption(T("{name} used", { name: T(POWER_NAMES[(e as { kind?: string }).kind ?? ""] ?? "") })); break;
+      case "shield": audio.event("obstacle"); break;
+      case "drill-hit": audio.event("achievement"); banner(T("Hit! {n} of {total}", { n: (e as { done?: number }).done ?? 0, total: arcState(app.session?.state)?.drill?.target ?? 0 }), false); break;
+      case "drill-miss": audio.event("invalid"); caption(T("Miss — try again")); break;
       case "wall": render.feedback("wall", { x: e.x!, y: e.y! }, 1); audio.event("wall"); break;
       case "obstacle": render.feedback("obstacle", { x: e.x!, y: e.y! }, 2); audio.event("obstacle"); break;
       case "goal": {
@@ -642,7 +750,9 @@ function updateHud(): void {
   const ticks = s.timeLimitTicks && !s.inOvertime ? Math.max(0, s.timeLimitTicks - s.activeTicks) : s.activeTicks;
   const sec = Math.floor(ticks / 60);
   app.clock = s.inOvertime ? T("OT") : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
-  if (s.moveBudget) app.budget = T("Budget {n} u", { n: Math.round(s.moveBudget[0]!) });
+  app.edgeStatus = s.moveBudget ? T("Budget {n} u", { n: Math.round(s.moveBudget[0]!) })
+    : s.config.puckRule === "rush" ? T("Pace {n}%", { n: 100 + Math.floor(rules.rushProgress(s) * 90) })
+      : app.matchCfg?.twist ? T(app.matchCfg.twist) : null;
   setScores(s.scores[0]!, s.scores[1]!);
   if (!app.clockWarned && s.timeLimitTicks && !s.inOvertime && s.phase === rules.PHASE.ACTIVE && ticks > 0 && ticks <= 600) {
     app.clockWarned = true;
@@ -716,7 +826,14 @@ onAction((e) => {
     case "camera": if (inputAllowed()) recentre(); break;
     case "hint": if (inputAllowed()) giveHint(); break;
     case "board": if (inputAllowed()) app.boardState = !app.boardState; break;
+    case "parry": doParry(); break;
+    case "power": usePower(); break;
   }
+});
+// Charge is a hold: the key winds up while it is down and the strike releases it.
+onAction((e) => {
+  if (e.action !== "charge" || ui.capturingKeys()) return;
+  if (e.pressed) toggleCharge(true); else if (winding()) toggleCharge(false);
 });
 
 // Pointer and touch on the table: a press that starts off the UI drags the
@@ -807,7 +924,7 @@ onSuspend(() => {
 });
 onQuit(() => platform.flush());
 
-onFixedUpdate(() => {
+function pumpFixed(): void {
   stepCount++;
   for (let i = timers.length - 1; i >= 0; i--) if (timers[i]!.at <= stepCount) { const t = timers.splice(i, 1)[0]!; t.fn(); }
   if (app.mode === "hosted") {
@@ -821,21 +938,43 @@ onFixedUpdate(() => {
   app.stepAcc -= 1;
   keyboardStep();
   if (app.ai) {
-    const t = app.ai.update(s.state);
-    if (t) s.move(1, t.x, t.y);
+    const t = app.ai.update(s.state) as { x?: number; y?: number; parry?: boolean; power?: boolean; charge?: boolean } | null;
+    if (t) {
+      if (Number.isFinite(t.x) && Number.isFinite(t.y)) s.move(1, t.x!, t.y!);
+      if (t.parry) s.act(1, "parry");
+      if (t.power) s.act(1, "power");
+      if (t.charge !== undefined) s.act(1, "charge", { on: t.charge });
+    }
   }
   app.prevPos = app.curPos;
   s.tick();
   app.curPos = snapshotPositions(s.state);
+  syncArcade(s.state);
   const events = s.drainEvents() as GameEvent[];
   if (events.length) handleEvents(events, s.state.puck);
   if (app.lesson && app.lessonState && !app.lessonState.done && app.session === s) updateLesson(events);
   if (app.session === s) updateHud();
   audio.setMusicIntensity(Math.min(1, Math.hypot(s.state.puck.vx, s.state.puck.vy) / 220));
+}
+
+function matchLive(): boolean {
+  const s = app.session;
+  return app.mode !== "hosted" && !!s && !app.paused && app.screen === null && (s.state.phase as string) !== rules.PHASE.TERMINAL;
+}
+
+onFixedUpdate(() => {
+  fixedThisFrame++;
+  pumpFixed();
+  const planned = stats().fixedSteps;
+  if (planned > 0 && fixedThisFrame === planned && matchLive()) {
+    const extra = Math.min(CATCHUP_STEPS, Math.max(0, stats().droppedSteps));
+    for (let i = 0; i < extra; i++) pumpFixed();
+  }
 });
 
 let frameDt = 0;
 onUpdate((dt) => {
+  fixedThisFrame = 0;
   frameDt = dt;
   applyLook();
   audio.update();

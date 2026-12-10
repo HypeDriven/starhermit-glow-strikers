@@ -47,7 +47,7 @@ export function migrateSetting(key, value) {
  *   version: number,
  *   progression: { journeyCompleted: string[], journeyStars: Record<string, number>, totalGoals: number, wins: number, losses: number,
  *     currentStreak: number, bestStreak: number, lessonsDone: string[], dailyDays: string[], challengesDone: string[],
- *     cosmetics: { theme: string, trail: string } },
+ *     cosmetics: { theme: string, trail: string }, ladder: { points: number, played: number } },
  *   achievements: Record<string, { unlockedAt: string }>,
  *   leaderboards: { daily: Record<string, BoardEntry[]>, journey: BoardEntry[], challenge: Record<string, BoardEntry[]> },
  * }} SaveDoc
@@ -67,6 +67,7 @@ export function defaultSave() {
       dailyDays: [],             // YYYY-MM-DD completed
       challengesDone: [],
       cosmetics: { theme: 'neon-dusk', trail: 'spark' },
+      ladder: { points: 0, played: 0 },   // Hosted Play division ladder
     },
     achievements: {},            // key -> { unlockedAt }
     leaderboards: {              // personal bests on this account
@@ -75,6 +76,42 @@ export function defaultSave() {
       challenge: {},             // challengeId -> [entries]
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Hosted Play division ladder: wins move a player from Rookie toward Legend.
+// ---------------------------------------------------------------------------
+
+export const DIVISIONS = Object.freeze([
+  { name: 'Rookie', from: 0 }, { name: 'Club', from: 100 }, { name: 'Pro', from: 250 },
+  { name: 'Elite', from: 450 }, { name: 'Legend', from: 700 },
+]);
+export const LADDER_WIN = 25;
+export const LADDER_WIN_VS_AI = 12;   // a seat the platform's AI took is worth half
+export const LADDER_LOSS = 15;
+
+/** The division a point total sits in, with the next one's name and points to go (null at Legend). */
+export function divisionFor(points) {
+  const p = Math.max(0, Math.floor(Number.isFinite(points) ? points : 0));
+  let i = 0;
+  while (i + 1 < DIVISIONS.length && p >= DIVISIONS[i + 1].from) i++;
+  const next = DIVISIONS[i + 1] ?? null;
+  return { index: i, name: DIVISIONS[i].name, points: p, next: next ? next.name : null, toNext: next ? next.from - p : 0 };
+}
+
+function cleanLadder(v) {
+  const l = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  return { points: Math.max(0, Math.floor(Number.isFinite(l.points) ? l.points : 0)), played: Math.max(0, Math.floor(Number.isFinite(l.played) ? l.played : 0)) };
+}
+
+/** Apply one hosted result ('win' | 'loss' | 'draw'); returns { before, after, delta } divisions. */
+export function applyLadderResult(progression, outcome, vsAi = false) {
+  const l = progression.ladder = cleanLadder(progression.ladder);
+  const before = divisionFor(l.points);
+  const delta = outcome === 'win' ? (vsAi ? LADDER_WIN_VS_AI : LADDER_WIN) : outcome === 'loss' ? -LADDER_LOSS : 0;
+  l.points = Math.max(0, l.points + delta);
+  l.played++;
+  return { before, after: divisionFor(l.points), delta };
 }
 
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
@@ -89,6 +126,7 @@ export function migrate(save) {
     if (!Array.isArray(fresh.progression[k])) fresh.progression[k] = [];
   }
   fresh.progression.journeyStars = obj(fresh.progression.journeyStars);
+  fresh.progression.ladder = cleanLadder(fresh.progression.ladder);
   fresh.achievements = { ...obj(save.achievements) };
   const lb = obj(save.leaderboards);
   fresh.leaderboards = { daily: obj(lb.daily), journey: Array.isArray(lb.journey) ? lb.journey : [], challenge: obj(lb.challenge) };
@@ -148,6 +186,9 @@ export function mergeSaves(remote, local) {
   po.journeyStars = { ...pa.journeyStars };
   for (const [k, v] of Object.entries(pb.journeyStars || {})) po.journeyStars[k] = Math.max(num(v), num(po.journeyStars[k]));
   for (const k of ['totalGoals', 'wins', 'losses', 'bestStreak']) po[k] = Math.max(num(pa[k]), num(pb[k]));
+  // The ladder moves down as well as up, so the side that has played more rated matches is the newer one.
+  const ladA = cleanLadder(pa.ladder), ladB = cleanLadder(pb.ladder);
+  po.ladder = ladA.played > ladB.played ? ladA : ladB;
   out.achievements = { ...a.achievements };
   for (const [k, v] of Object.entries(b.achievements || {})) {
     const other = out.achievements[k];

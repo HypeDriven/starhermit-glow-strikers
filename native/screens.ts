@@ -35,14 +35,14 @@ import * as ui from "starhermit:ui";
 import { player, requestSignIn } from "starhermit:platform";
 import { ACHIEVEMENTS, CHALLENGES, JOURNEY, LESSONS, dailyConfig } from "../js/content.js";
 import { TERMINAL } from "../js/rules.js";
-import { PALETTES } from "../js/progress.js";
+import { PALETTES, divisionFor } from "../js/progress.js";
 import { P, T } from "./i18n.ts";
 import * as audio from "./audio.ts";
 import * as platform from "./platform.ts";
 import {
-  DIFFICULTIES, MECHANICS, app, begin, doUndo, canUndo, cfgName, closeOverlay, goTitle, hosted, leaveMatch, next, openChallenge,
+  DIFFICULTIES, DRILL_KINDS, DRILL_NAMES, DRILL_PACES, DRILL_TIPS, MECHANICS, POWER_NAMES, app, arc, arcadeActive, begin, doParry, toggleCharge, usePower, doUndo, canUndo, cfgName, closeOverlay, goTitle, hosted, leaveMatch, next, openChallenge,
   openDaily, openLeaderboard, openLobby, openOverlay, openPractice, openStage, pauseGame, quickPlay, restart, resumeGame, retry,
-  settings, showScreen, startLesson, toast, today, type Content,
+  winding, settings, showScreen, startLesson, toast, today, type Content,
 } from "./main.ts";
 
 // ------------------------------------------------------------------ layout
@@ -189,7 +189,7 @@ function hud(L: Layout): void {
       else ui.style(...__l10nStyle(cls), __l10nStyle(st), __l10nStyle({ text: { align: "center" } })).paragraph(text, L.lw - 32);
     }, { width: L.lw, align: "center" });
   }
-  // Bottom row: budget, captions, Undo + Board state.
+  // Bottom row: match status, captions, Undo + Board state.
   const acts: Btn[] = [];
   if (canUndo()) acts.push({ id: "btn-undo", text: T("Undo"), style: ["hud-btn"], act: doUndo });
   acts.push({ id: "btn-boardstate", text: T("Board state"), style: ["hud-btn"], act: () => { app.boardState = !app.boardState; } });
@@ -199,22 +199,43 @@ function hud(L: Layout): void {
       for (const b of acts) if (ui.style(...__l10nStyle(b.style!)).id(b.id).button(b.text, b.id === "btn-boardstate" ? { selected: app.boardState } : {})) { tap(b.id); b.act(); ui.setFocus(null); }
     }, { spacing: 8, align: "end" });
   });
-  if (app.budget) {
-    ui.place("hud-budget", { anchor: left ? "bottom-end" : "bottom-start", x: m, y: 8 }, () => { ui.style(__l10nStyle("hud-budget")).id("hud-budget").label(app.budget!); });
+  if (arcadeActive()) arcadeHud(L, left);
+  if (app.edgeStatus) {
+    ui.place("hud-budget", { anchor: left ? "bottom-end" : "bottom-start", x: m, y: 8 }, () => { ui.style(__l10nStyle("hud-budget")).id("hud-budget").label(app.edgeStatus!); });
   }
   if (app.caption) {
     const w = Math.min(L.lw - 40, 520);
-    ui.place("captions", { anchor: "bottom", y: compact ? 64 : 18 }, () => {
+    ui.place("captions", { anchor: "bottom", y: (compact ? 64 : 18) + (arcadeActive() ? 56 : 0) }, () => {
       if (textWidth(app.caption!.text, "captions") <= w) ui.style(__l10nStyle("captions")).id("captions").label(app.caption!.text);
       else ui.style(__l10nStyle("captions")).paragraph(app.caption!.text, w);
     });
   }
   if (app.boardState) {
     const w = Math.min(L.lw - 2 * m, 40 * 8);
-    ui.place("boardstate", { anchor: left ? "bottom-end" : "bottom-start", x: m, y: 64 + (app.budget ? 44 : 0) }, () => {
+    ui.place("boardstate", { anchor: left ? "bottom-end" : "bottom-start", x: m, y: 64 + (app.edgeStatus ? 44 : 0) }, () => {
       ui.style(__l10nStyle("body")).paragraph(app.boardText || T("Board state"), w - 30);
     }, { style: "boardstate", width: w });
   }
+}
+
+/** Arcade controls and status: the overdrive meter, Charge (a toggle on touch, a hold on Space), Parry, and the held power-up. */
+function arcadeHud(L: Layout, left: boolean): void {
+  const meter = "●".repeat(arc.meter) + "○".repeat(3 - arc.meter);
+  const status = arc.drill
+    ? T("Hits {n} of {total} · Misses {m}", { n: arc.drill.done, total: arc.drill.target, m: arc.drill.misses })
+    : `${T("Overdrive")} ${meter}`;
+  ui.place("hud-arcade-status", { anchor: "top", y: L.portrait ? 54 : 52 }, () => { ui.style(__l10nStyle("hud-budget")).id("hud-arcade-status").label(status); });
+  const charging = winding();
+  ui.place("hud-arcade", { anchor: left ? "bottom-end" : "bottom-start", x: 10, y: 8 + (app.edgeStatus ? 44 : 0) }, () => {
+    ui.row("hud-arcade-row", () => {
+      if (ui.style(...__l10nStyle(["hud-btn"])).id("btn-charge").button(T("Charge"), { selected: charging || arc.charge > 0.05 })) { audio.event("ui"); toggleCharge(); ui.setFocus(null); }
+      if (ui.style(...__l10nStyle(["hud-btn"])).id("btn-parry").button(T("Parry"), { selected: !arc.parryReady })) { audio.event("ui"); doParry(); ui.setFocus(null); }
+      if (!arc.drill) {
+        const label = arc.power ? T(POWER_NAMES[arc.power] ?? "") : T("No power-up");
+        if (ui.style(...__l10nStyle(["hud-btn"])).id("btn-power").button(label, { selected: !!arc.power })) { audio.event("ui"); usePower(); ui.setFocus(null); }
+      }
+    }, { spacing: 8, align: "end" });
+  });
 }
 
 // ------------------------------------------------------------------ screens
@@ -423,12 +444,41 @@ function setupScreen(L: Layout): void {
   screen("setup", L, 560, (w) => {
     h2(cfg.title, "setup-heading");
     para(cfg.description, w, "dim");
+    const rush = cfg.content?.puckRule === "rush";
     metaGrid("setup-meta", w, [
-      [T("First to {n}", { n: cfg.targetScore }), T("Win condition")],
-      [cfg.timeLimitSeconds ? T("{n} min max", { n: Math.round(cfg.timeLimitSeconds / 60) }) : T("a few minutes"), T("Expected duration")],
+      [rush ? T("Lead at the horn") : T("First to {n}", { n: cfg.targetScore }), T("Win condition")],
+      [rush ? T("{n} s max", { n: cfg.timeLimitSeconds }) : cfg.timeLimitSeconds ? T("{n} min max", { n: Math.round(cfg.timeLimitSeconds / 60) }) : T("a few minutes"), T("Expected duration")],
       [T("1 vs AI"), T("Players")],
       [cfg.ranked ? T("Recorded") : T("Unranked"), cfg.ranked ? T("Counts on your board") : T("No rating effect")],
     ]);
+    const quick = cfg.content?.id === "quick";
+    const drillIdx = cfg.practice ? app.drillIdx : 0;
+    if (cfg.practice || quick) {
+      if (drillIdx === 0) {
+        ui.row("arcade-row", () => {
+          const on = ui.id("set-arcade").checkbox(T("Arcade strikes"), app.arcade);
+          if (on !== app.arcade) app.arcade = on;
+        }, { style: "setting-row", width: w, align: "center" });
+        para(T("Charge, curve, parry, overdrive and power-ups."), w, "dim");
+      }
+    }
+    if (cfg.practice) {
+      ui.row("drill-row", () => {
+        ui.style(__l10nStyle("body")).label(T("Shot drill"));
+        ui.spacer();
+        const idx = ui.id("set-drill").select(T("Shot drill"), app.drillIdx, [T("None — play a match"), ...DRILL_KINDS.map((k) => T(DRILL_NAMES[k]!))]);
+        if (idx !== app.drillIdx) app.drillIdx = idx;
+      }, { style: "setting-row", width: w, align: "center" });
+      if (drillIdx > 0) {
+        para(T(DRILL_TIPS[DRILL_KINDS[drillIdx - 1]!]!), w, "dim");
+        ui.row("pace-row", () => {
+          ui.style(__l10nStyle("body")).label(T("Puck pace"));
+          ui.spacer();
+          const idx = ui.id("set-pace").select(T("Puck pace"), app.drillSpeed, DRILL_PACES.map((p) => T(p === "slow" ? "Slow" : p === "fast" ? "Fast" : "Steady")));
+          if (idx !== app.drillSpeed) app.drillSpeed = idx;
+        }, { style: "setting-row", width: w, align: "center" });
+      }
+    }
     if (cfg.practice) {
       ui.row("difficulty-row", () => {
         ui.style(__l10nStyle("body")).label(T("Difficulty"));
@@ -533,6 +583,7 @@ function helpScreen(L: Layout): void {
       [T("Rails"), T("The luminous rails are live — bank shots off them to bend around defenders.")],
       [T("Pause"), T("{pause} pauses. {undo} undoes in Practice. {camera} recentres the camera.", k)],
       [T("Gamepad"), T("Left stick moves, Start pauses. Buttons can be remapped by your platform.")],
+      [T("Arcade strikes"), T("Optional in Quick Match and Practice. Hold Charge for a harder hit, hit across the puck to curve it, tap Parry to stop a fast puck, fill the meter for an overdrive strike, and grab glowing power-ups.")],
     ];
     const gap = 8;
     const cols = Math.max(1, Math.min(3, Math.floor((w + gap) / (220 + gap))));
@@ -638,6 +689,10 @@ function lobbyScreen(L: Layout): void {
   const h = hosted;
   screen("lobby", L, 560, (w) => {
     h2(T("Hosted Play"), "lobby-heading");
+    {
+      const d = divisionFor(platform.save.progression.ladder.points);
+      para(d.next ? T("Division {name} · {points} points · {n} to {next}", { name: T(d.name), points: d.points, n: d.toNext, next: T(d.next) }) : T("Division {name} · {points} points · top division", { name: T(d.name), points: d.points }), w, "dim");
+    }
     if (!player()) {
       para(T("Hosted matches are played on StarHermit: sign in to create or join a room."), w, "dim");
       button({ id: "btn-lobby-signin", text: T("starhermit.signIn"), style: ["btn", "btn-primary"], act: () => { void requestSignIn().catch(() => undefined); } }, w);

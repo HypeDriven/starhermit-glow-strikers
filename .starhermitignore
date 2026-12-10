@@ -3,7 +3,9 @@
 tests/
 tools/
 test-results/
+out/
 spec.md
+todo.md
 README.md
 knownissues.md
 coverart.png

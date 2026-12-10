@@ -52,6 +52,15 @@ export class Session {
     return res;
   }
 
+  /** An arcade command (charge, parry, power); recorded for replay. */
+  act(player, type, data = {}) {
+    const cmd = rules.makeCommand(player, type, data);
+    const res = rules.applyCommand(this.state, cmd);
+    if (res.ok) this.replay.commands.push({ tick: this.state.tick, player, type, data, id: cmd.id });
+    if (res.events) this.events.push(...res.events);
+    return res;
+  }
+
   forfeit(player) {
     const res = rules.applyCommand(this.state, rules.makeCommand(player, 'forfeit'));
     if (res.events) this.events.push(...res.events);

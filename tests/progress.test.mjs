@@ -68,3 +68,23 @@ test('achievements unlock once; game settings are checked', () => {
   assert.equal(G.migrateSetting('volumeMusic', 0.5), undefined);
   assert.equal(G.migrateSetting('haptics', false), false);
 });
+
+test('the division ladder: wins climb Rookie to Legend, losses fall but never below zero, merge keeps the newer side', () => {
+  assert.deepEqual(G.DIVISIONS.map((d) => d.name), ['Rookie', 'Club', 'Pro', 'Elite', 'Legend']);
+  assert.equal(G.divisionFor(0).name, 'Rookie');
+  assert.equal(G.divisionFor(99).toNext, 1);
+  assert.equal(G.divisionFor(100).name, 'Club');
+  assert.equal(G.divisionFor(9999).next, null);
+  const p = G.defaultSave().progression;
+  let r = G.applyLadderResult(p, 'loss');
+  assert.equal(p.ladder.points, 0);
+  for (let i = 0; i < 4; i++) r = G.applyLadderResult(p, 'win');
+  assert.equal(p.ladder.points, 100);
+  assert.ok(r.after.index > r.before.index);
+  assert.equal(G.applyLadderResult(p, 'win', true).delta, G.LADDER_WIN_VS_AI);
+  assert.equal(G.applyLadderResult(p, 'draw').delta, 0);
+  const a = G.defaultSave(), b = G.defaultSave();
+  a.progression.ladder = { points: 300, played: 9 }; b.progression.ladder = { points: 180, played: 12 };
+  assert.deepEqual(G.mergeSaves(a, b).progression.ladder, { points: 180, played: 12 });
+  assert.deepEqual(G.migrate({ progression: { ladder: { points: -5, played: 'x' } } }).progression.ladder, { points: 0, played: 0 });
+});

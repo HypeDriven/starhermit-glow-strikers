@@ -14,8 +14,8 @@ cover=cover.jpg
 launch=index.html
 engine.api=1
 engine.entry=native/main.ts
-engine.version=1.55.0
-engine.minor=55
+engine.version=1.62.0
+engine.minor=62
 engine.pipelines=async
 engine.capabilities=platform,storage,clipboard
 engine.ray_tracing=auto
@@ -31,7 +31,13 @@ control.undo=KeyZ | Undo
 control.camera=KeyC | Recentre camera
 control.hint=KeyH | Hint
 control.board=KeyB | Board state (described)
+control.charge=Space | Charge strike (hold)
+control.parry=KeyF | Parry
+control.power=KeyE | Use power-up
 engine.group.up=Mallet
+engine.group.charge=Arcade
+engine.group.parry=Arcade
+engine.group.power=Arcade
 engine.group.pause=Match
 
 # Gamepad defaults for the same actions (the left stick moves, Start pauses).
@@ -44,6 +50,9 @@ engine.gamepad.undo=West
 engine.gamepad.camera=RightStickPress
 engine.gamepad.hint=North
 engine.gamepad.board=Select
+engine.gamepad.charge=RightTrigger
+engine.gamepad.parry=East
+engine.gamepad.power=RightShoulder
 
 # Game language (saved per player); Automatic follows the account/device.
 control.localization=F2 | Language
