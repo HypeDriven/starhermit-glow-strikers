@@ -1,6 +1,6 @@
 # Glow Strikers — Game Design Document (running spec)
 
-**Status:** shipped on the StarHermit engine 1.62.0 (host API 1.62, `engine.minor=62`); this document describes the game as it runs today.
+**Status:** shipped on the StarHermit engine 1.71.0 (host API 1.70, `engine.minor=70`); this document describes the game as it runs today.
 **Version:** rules v1, content v1, ruleset build `1.0.0` (`js/session.js` `RULESET_BUILD`).
 
 ## 1. Overview
@@ -241,7 +241,7 @@ Every player-facing string ships in nine locales: **en-US, en-GB, es-419, es-ES,
 
 ## 12. StarHermit integration
 
-`starhermit.txt`: `name`, `description`, `owner`, `server=server.js`, `cover=cover.jpg`, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.62.0`, `engine.minor=62`, `engine.capabilities=platform,storage,clipboard`, the `control.*` / `engine.gamepad.*` / `engine.group.*` lines of section 6. Memory limits are unset, so the 1.62 device budgets apply. File images use automatic texture fitting; procedural surface maps are DataTextures and are not fitted.
+`starhermit.txt`: `name`, `description`, `owner`, `server=server.js`, `cover=cover.jpg`, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.71.0`, `engine.minor=70`, `engine.capabilities=platform,storage,clipboard`, the `control.*` / `engine.gamepad.*` / `engine.group.*` lines of section 6. Memory limits are unset, so the 1.62 device budgets apply. File images use automatic texture fitting; procedural surface maps are DataTextures and are not fitted.
 
 - **Player:** `player()`; the title shows "Playing as <name> · cloud save synced/saving…/offline". Guests see **Sign in with StarHermit** (`requestSignIn`); signed in, **Invite a friend** copies the invite link (`clipboard.writeText`).
 - **Saves** (`starhermit:storage` `saves`, schema 1): the progress document of `js/progress.js` — cleared stages, stars, totals, streaks, lessons, daily days, challenges, cosmetics, achievements and personal-best boards — on the device and in the account's cloud slot; a conflict merges both copies (`mergeSaves`: unions, the best stars, the larger counts, the earliest unlock; the current streak and cosmetics stay this device's), and an account save that replaced the device's is merged in. **Migration:** the browser build's slot `game:<slug>` (the JS SDK's zipped `save.json` holding `{ checksum, payload }`) shows as foreign; the game verifies the checksum, merges its progress, takes its game settings where this account has none (captions, palette, hold to aim, timing assistance, haptics, left-handed, tutorial flag) and replaces the slot once (`replaceForeign`). Guests' old browser localStorage progress does not carry over.
@@ -313,13 +313,15 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.62.0
+## Engine 1.71.0
 
-Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.71.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 Unset memory limits follow the device (1.62): a higher Options graphics level does not raise gpu, mesh, image, heap or instance budgets. File images (key art, results, icon) upload through automatic texture fitting. Procedural surface maps stay DataTextures at the size the level asks for (at most 1024). The table stays under the standing instance and memory ceilings, so `engine.limits` is not raised. Run meshes, architectural rooms, model thumbnails and UI search lists are unused: the arena is a few procedural meshes and the menus are short button lists. There is no idle timeout; the menu orbit is the title and lobby backdrop, and the cursor stays visible there.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
+
+The particle pool is one persistent Points object and the arena's meshes are disposed when it is rebuilt, so 1.71's instanced-pool disposal needs no change; the 1.63–1.70 additions (rooms, runs, search lists, motion input) are not used by the table or its short menus.
 
 Browser rendering uses the engine's asynchronous pipeline creation so newly encountered materials do not stall the page. Native play retains the engine's synchronous pipeline behavior.
 
