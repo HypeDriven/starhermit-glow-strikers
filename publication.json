@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:00.782596+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T14:30:48.487156+00:00",
+    "coverArtUpdatedAt": "2026-12-18T16:28:20.973327+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T14:30:48.466907+00:00",
+      "deployedAt": "2026-12-18T16:28:20.942296+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Defend your goal and strike a fast-moving puck past your opponent on a glowing air-hockey table.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T14:30:48.603Z",
-  "sourceCommit": "cbcbc2398e27a27030d7f019d67c16759d435b5b",
-  "bytesReceived": 2714355,
-  "archiveSha256": "3862f3d9b5c5d638abf3c86da7167c64afbc665f26f553adab3d4516c755af10",
+  "publishedAt": "2026-12-18T16:28:21.097Z",
+  "sourceCommit": "5a05087b1f60f000ac0f787905047ba900b769a2",
+  "bytesReceived": 2714400,
+  "archiveSha256": "dd64b56b1fc438c789b92b509247b6ce72296fa6b8fd8b78b6a31536213edb0f",
   "indexSha256": "c0d9dee69b39662246978e989620c268ffa4bf1a13a3cf5ff8f17fb7b6d8bc3b",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 2714355,
+    "bytesReceived": 2714400,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
